@@ -1,0 +1,157 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Attendance register</title>
+<meta name="claude:search" content="A mobile attendance tracker for students. Add a timetable from a photo or by typing, mark each college day present, absent or holiday, and see subject-wise and overall attendance percentage against a 75% target.">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#f4f7fb;--card:#fff;--ink:#14213d;--mute:#5b677d;--line:#d5ddea;--blue:#2647c9;--ok:#13795b;--no:#c02f3f;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0f1628;--card:#18223a;--ink:#e9eefb;--mute:#9fabc4;--line:#2c3957;--blue:#8aa2ff;--ok:#4cc79f;--no:#ff7b88;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#0f1628;--card:#18223a;--ink:#e9eefb;--mute:#9fabc4;--line:#2c3957;--blue:#8aa2ff;--ok:#4cc79f;--no:#ff7b88;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 'Bricolage Grotesque',system-ui,sans-serif}
+body{min-height:100vh}
+body::before{content:"";position:fixed;inset:0;z-index:-1;filter:brightness(var(--dim,1));background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 200' preserveAspectRatio='none'%3E%3Cpath fill='%237a4f9a' d='M0 140L90 70L170 130L280 30L400 120V200H0Z'/%3E%3Cpath fill='%232b2d5c' d='M0 180L120 110L220 175L320 120L400 170V200H0Z'/%3E%3Cpath stroke='%23fff' stroke-width='2' d='M280 30V5'/%3E%3Cpath fill='%23ffd23f' d='M281 5L305 11L281 18Z'/%3E%3C/svg%3E") bottom/100% 220px no-repeat,radial-gradient(circle at 25% 100%,#fff3b0 0 60px,transparent 260px),linear-gradient(#3d5ac8,#c86fa8 50%,#ff9a6b 75%,#ffd27a)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]) body::before{--dim:.45}}
+:root[data-theme=dark] body::before{--dim:.45}
+main{max-width:30rem;width:calc(100% - 1.5rem);margin:.75rem auto 10rem;padding:1rem;border-radius:1rem;background:var(--bg)}
+header{display:flex;justify-content:space-between;align-items:end;border-bottom:3px double var(--line);padding-bottom:.6rem}
+h1{font-size:1.1rem;margin:0}h2{font-size:1rem}#big{font-size:3.2rem;font-weight:800;line-height:1}
+nav{display:flex;gap:.4rem;margin:.8rem 0}button,input,select{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:.5rem;padding:.6rem}
+button{cursor:pointer;flex:1}button[aria-pressed=true]{background:var(--blue);border-color:var(--blue);color:var(--bg)}
+button.p[aria-pressed=true]{background:var(--ok);border-color:var(--ok)}button.a[aria-pressed=true]{background:var(--no);border-color:var(--no)}
+.row{display:flex;gap:.4rem;align-items:center;margin:.6rem 0}.item{border-bottom:1px solid var(--line);padding:.6rem 0}.item .row{margin:0}.item b{flex:1;overflow-wrap:anywhere}
+.row .sm{flex:none;padding:.35rem .8rem}small,p{color:var(--mute)}
+.bar{height:.45rem;background:var(--line);border-radius:1rem;margin:.35rem 0}.bar i{display:block;height:100%;border-radius:1rem}
+input,select{width:100%}label{display:block;margin:.6rem 0;font-weight:600}
+</style>
+<main>
+<header><div><h1>Attendance register</h1><small id="sum"></small></div><div id="big"></div></header>
+<nav></nav><small id="sync"></small><p id="msg" role="status"></p><section id="view"></section>
+</main>
+<script>
+const $=id=>document.getElementById(id),days=['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'],KEY='attendance-v1';
+let S={tt:{},log:{}};
+try{S=JSON.parse(localStorage.getItem(KEY))||S}catch(e){}
+const iso=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+let today=iso(new Date());
+let date=today,tab=Object.keys(S.tt).length?'Mark':'Timetable',follow=null,sample=null,draft=null;
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+S.dirty??={};
+let col=null,queue=Promise.resolve();
+const val=k=>k=='tt'?S.tt:S.log[k];
+const store=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){$('msg').textContent='Could not save on this device. Your changes may be lost when you close the app.'}};
+const save=k=>{S.dirty[k]=1;store();flush()};
+function flush(){
+  queue=queue.then(async()=>{
+    if(!col)return;
+    for(const k of Object.keys(S.dirty)){
+      const v=val(k),j=JSON.stringify(v);
+      if(v===undefined)await col.doc(k).delete();else await col.doc(k).set({j});
+      if(JSON.stringify(val(k))===j){delete S.dirty[k];store()}
+    }
+    $('sync').textContent='All changes saved to your account.';
+  }).catch(()=>{$('sync').textContent='Saved on this device. Account sync failed and will retry.'});
+}
+const color=p=>p>=75?'var(--ok)':'var(--no)';
+const dow=()=>follow??new Date(date+'T12:00').getDay();
+const classes=()=>S.log[date]?.c||(S.tt[dow()]||[]).map(n=>[n,null]);
+function stats(){
+  const sub={};let a=0,h=0,dp=0,wd=0;
+  Object.values(S.tt).flat().forEach(n=>sub[n]??=[0,0]);
+  Object.values(S.log).forEach(r=>{
+    const m=(r.c||[]).filter(c=>c[1]!==null);if(!m.length)return;
+    wd++;if(m.some(c=>c[1]))dp++;
+    m.forEach(([n,v])=>{sub[n]??=[0,0];sub[n][0]+=v;sub[n][1]++;a+=v;h++});
+  });
+  return{sub,a,h,dp,wd};
+}
+function advice(a,h){
+  if(!h)return'No classes marked yet';
+  if(a*4<h*3){const n=3*h-4*a;return'Attend the next '+n+(n>1?' classes':' class')+' to reach 75%'}
+  const n=Math.floor((4*a-3*h)/3);return n?'You can miss '+n+(n>1?' classes':' class')+' and stay at 75%':'Do not miss the next class';
+}
+function render(){
+  const {sub,a,h,dp,wd}=stats(),p=h?a/h*100:0;
+  $('big').textContent=h?p.toFixed(1)+'%':'--';$('big').style.color=h?color(p):'';
+  $('sum').textContent=a+' of '+h+' classes attended';
+  document.querySelector('nav').innerHTML=['Mark','Report','Timetable'].map(t=>`<button data-tab="${t}" aria-pressed="${t==tab}">${t}</button>`).join('');
+  let out='';
+  if(tab=='Mark'){
+    const r=S.log[date],c=classes(),all=v=>c.length&&c.every(x=>x[1]===v);
+    out=`<input type="date" id="date" aria-label="Date" value="${date}" max="${today}">`;
+    if(!r)out+=`<label>Timetable to follow<select id="follow">${['Sunday (no classes)',...days].map((d,i)=>`<option value="${i}" ${i==dow()?'selected':''}>${d}</option>`).join('')}</select></label>`;
+    out+=`<div class="row"><button class="p" data-all="1" aria-pressed="${!!all(1)}">Present</button><button class="a" data-all="0" aria-pressed="${!!all(0)}">Absent</button><button data-hol aria-pressed="${!!r?.h}">Holiday</button></div>`;
+    if(r?.h)out+='<p>Holiday. This day is not counted.</p>';
+    else if(!c.length)out+='<p>No classes on this day. For a working Sunday or swapped day, pick the timetable to follow.</p>';
+    else out+='<p>Missed only some classes? Change them below.</p>'+c.map(([n,v],i)=>`<div class="item row"><b>${esc(n)}</b><button class="sm p" data-i="${i}" data-v="1" aria-pressed="${v===1}" aria-label="Present">P</button><button class="sm a" data-i="${i}" data-v="0" aria-pressed="${v===0}" aria-label="Absent">A</button></div>`).join('');
+    if(r)out+='<div class="row"><button data-clear>Clear this day</button></div>';
+  }else if(tab=='Report'){
+    out=`<p>Working days attended: ${dp} of ${wd}${wd?' ('+(dp/wd*100).toFixed(1)+'%)':''}. ${advice(a,h)}.</p>`+Object.entries(sub).map(([n,[x,y]])=>{const q=y?x/y*100:0;return`<div class="item"><div class="row"><b>${esc(n)}</b><strong style="color:${y?color(q):'inherit'}">${y?q.toFixed(1)+'%':'--'}</strong></div><div class="bar"><i style="width:${q}%;background:${color(q)}"></i></div><small>${x} of ${y}. ${advice(x,y)}.</small></div>`}).join('')+'<h2>Daily record</h2>'+(Object.keys(S.log).sort().reverse().map(k=>{const r=S.log[k],c=r.c||[];return`<div class="row"><button data-open="${k}">${new Date(k+'T12:00').toDateString()}: ${r.h?'Holiday':c.filter(x=>x[1]).length+' of '+c.filter(x=>x[1]!==null).length+' attended'}</button></div>`}).join('')||'<p>No days marked yet.</p>');
+  }else{
+    const t=draft||S.tt;
+    out='<label>Upload a photo of your timetable<input type="file" id="photo" accept="image/*"></label>'+(sample?'':'<p>Use a sharp, straight photo with days as rows. Check the result, as some words may be misread.</p>')+'<p>Separate periods with commas. Repeat a subject for a double period.</p>'+days.map((d,i)=>`<label>${d}<input data-day="${i+1}" value="${esc((t[i+1]||[]).join(', '))}" placeholder="DBMS, OS, AI, AI"></label>`).join('')+'<div class="row"><button data-save aria-pressed="true">Save timetable</button></div>';
+  }
+  $('view').innerHTML=out;
+}
+function parseText(text){
+  const out={};for(let i=1;i<=6;i++)out[i]=[];
+  text.split('\n').forEach(line=>{
+    const m=line.match(/^\W*(mon|tue|wed|thu|fri|sat)[a-z]*/i);if(!m)return;
+    const i=['mon','tue','wed','thu','fri','sat'].indexOf(m[1].toLowerCase())+1;
+    out[i]=line.slice(m[0].length).split(/[|\[\]{}]|\s+/).map(w=>w.replace(/^[^A-Za-z]+|[^A-Za-z0-9)+]+$/g,'')).filter(w=>w.length>1&&!/^(lunch|break|recess|free)$/i.test(w));
+  });
+  return out;
+}
+async function ocr(file){
+  if(!window.Tesseract)await new Promise((ok,no)=>{const e=document.createElement('script');e.src='https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';e.onload=ok;e.onerror=()=>{e.remove();no()};document.head.append(e)});
+  const img=await createImageBitmap(file),k=Math.min(3,Math.max(1,2000/img.width)),c=document.createElement('canvas');
+  c.width=img.width*k;c.height=img.height*k;c.getContext('2d').drawImage(img,0,0,c.width,c.height);
+  const w=await Tesseract.createWorker('eng');
+  try{await w.setParameters({tessedit_pageseg_mode:'6'});return parseText((await w.recognize(c)).data.text)}finally{await w.terminate()}
+}
+const readInputs=()=>Object.fromEntries([...document.querySelectorAll('[data-day]')].map(e=>[e.dataset.day,e.value.split(',').map(s=>s.trim()).filter(Boolean)]));
+document.addEventListener('click',e=>{
+  const b=e.target.closest('button');if(!b)return;const d=b.dataset;$('msg').textContent='';
+  if(d.tab)tab=d.tab;
+  else if('all' in d){const c=classes();if(!c.length)return;S.log[date]={c:c.map(x=>[x[0],+d.all])};save(date)}
+  else if('i' in d){const c=classes();c[d.i][1]=+d.v;S.log[date]={c};save(date)}
+  else if('hol' in d){S.log[date]={h:1,c:[]};save(date)}
+  else if('clear' in d){delete S.log[date];save(date)}
+  else if('save' in d){S.tt=readInputs();draft=null;tab='Mark';save('tt')}
+  else if(d.open){date=d.open;follow=null;tab='Mark'}
+  render();
+});
+document.addEventListener('change',async e=>{
+  const t=e.target;
+  if(t.id=='date'){date=t.value&&t.value<=today?t.value:today;follow=null;render()}
+  if(t.id=='follow'){follow=+t.value;render()}
+  if(t.id=='photo'&&t.files[0]){
+    $('msg').textContent='Reading your timetable. This can take a moment.';t.disabled=true;
+    try{
+      const r=sample?await sample.json('Read this college class timetable. Reply with JSON only: an object with keys "1" (Monday) to "6" (Saturday), each an array of subject names in period order. Repeat a subject that spans several periods. Leave out breaks, lunch and free periods. Use the same spelling for the same subject.',{images:[t.files[0]]}):await ocr(t.files[0]);
+      draft={};for(let i=1;i<=6;i++)draft[i]=Array.isArray(r[i])?r[i].map(String):[];
+      if(!Object.values(draft).some(v=>v.length)){draft=null;throw new Error('empty')}
+      $('msg').textContent='Check the subjects below, fix any mistakes, then save.';
+    }catch(err){$('msg').textContent='Could not read that photo. Try a clearer one or type the subjects below.'}
+    render();
+  }
+});
+render();
+function newDay(){const n=iso(new Date());if(n==today)return;if(date==today){date=n;follow=null}today=n;if(tab!='Timetable')render()}
+setInterval(newDay,30000);document.addEventListener('visibilitychange',newDay);
+(async()=>{try{
+  const db=await window.claude?.use('db'),user=await window.claude?.use('user');
+  if(!db||!user){$('sync').textContent='Saved on this device only.';return}
+  const ref=db.collection('data/users/'+await user.id());
+  ref.onSnapshot(q=>{
+    if(q.metadata?.fromCache)return;
+    const remote={};q.docs.forEach(x=>{try{remote[x.id]=JSON.parse(x.data().j)}catch(e){}});
+    if(!S.synced){[...Object.keys(S.log),...(Object.keys(S.tt).length?['tt']:[])].forEach(k=>{if(!(k in remote))S.dirty[k]=1});S.synced=true}
+    const log={};Object.keys(remote).forEach(k=>{if(k!='tt')log[k]=remote[k]});
+    Object.keys(S.dirty).forEach(k=>{if(k=='tt')return;if(S.log[k])log[k]=S.log[k];else delete log[k]});
+    S.log=log;if(remote.tt&&!S.dirty.tt){if(!Object.keys(S.tt).length&&!draft&&!Object.values(readInputs()).some(v=>v.length))tab='Mark';S.tt=remote.tt}
+    col=ref;store();flush();if(tab!='Timetable')render();
+  },()=>{$('sync').textContent='Saved on this device. Could not reach your account.'});
+}catch(e){$('sync').textContent='Saved on this device only.'}})();
+(async()=>{try{const s=await window.claude?.use('sample');if(s&&(await s.limits()).images){sample=s;if(tab=='Timetable'){draft=readInputs();render()}}}catch(e){}})();
+</script>
